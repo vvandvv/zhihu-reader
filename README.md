@@ -2,30 +2,26 @@
 
 ## 介绍
 <!-- Plugin description -->
-To read Zhihu-related content in JetBrains, you need to first obtain the cookie from the page.
+在 Android Studio / IntelliJ IDEA 侧边栏内嵌知乎网页，刷关注动态、推荐、热榜、收藏，读正文、看评论、回评论。
 
-There are two modes: plain text mode and HTML mode. The HTML mode can display images, but some images may have parsing errors or size issues.
+登录一次后会话由内置浏览器保存，不需要手动粘贴 cookie。不抓接口、不处理签名，不会因为知乎改版而失效。
 
-JetBrains 里阅读知乎相关内容，需要先从页面获取cookie。
-
-有两种模式，纯文本模式和HTML模式，html模式可以显示图片，但是有些图片会解析错误或者大小有问题。
+工具条：关注 / 推荐 / 热榜 / 收藏 / 消息 / 刷新 / 在系统浏览器打开。
 <!-- Plugin description end -->
 
-### 纯文本模式
-![img1.png](images/img1.png)
+## 环境要求
+- Android Studio 2024.2（AI-242）及以上，或对应版本的 IntelliJ IDEA
+- 使用 IDE 自带的 JetBrains Runtime（含 JCEF 内嵌 Chromium）
 
-### HTML模式（能够显示图片）
-![img2.png](images/img2.png)
+## 安装
+- 插件市场：`Settings` > `Plugins` > `Marketplace` 搜索 `Zhihu-Reader`
+- 本地安装：`Settings` > `Plugins` > 齿轮 > `Install Plugin from Disk`，选择 `build/distributions/Zhihu-Reader-1.1.0.zip`
 
-## 下载
+## 构建
+```bash
+./gradlew buildPlugin
+```
+产物位于 `build/distributions/`。
 
-- 使用 IDE 内置插件系统：
-
-  <kbd>Settings/Preferences</kbd> > <kbd>Plugins</kbd> > <kbd>Marketplace</kbd> > <kbd>搜索 "Zhihu-Reader"</kbd> >
-  <kbd>Install</kbd>
-
----
-基于 [IntelliJ Platform Plugin Template]的插件。
-
-[template]: https://github.com/JetBrains/intellij-platform-plugin-template
-[docs:plugin-description]: https://plugins.jetbrains.com/docs/intellij/plugin-user-experience.html#plugin-description-and-presentation
+## 说明
+基于 [NewNoviceChen/Zhihu-Reader](https://github.com/NewNoviceChen/Zhihu-Reader)（Apache-2.0）改造：数据层替换为 JCEF 内嵌页面，不再直连知乎接口。

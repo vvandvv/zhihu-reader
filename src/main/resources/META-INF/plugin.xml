@@ -6,10 +6,7 @@
 
     <depends>com.intellij.modules.platform</depends>
 
-    <resource-bundle>messages.MyBundle</resource-bundle>
-
     <extensions defaultExtensionNs="com.intellij">
-        <applicationService serviceImplementation="com.github.newnovicechen.zhihureader.toolWindow.ZhihuReaderSettings"/>
         <toolWindow
                 id="Zhihu Reader"
                 anchor="right"

@@ -33,11 +33,15 @@ repositories {
 dependencies {
     testImplementation(libs.junit)
     testImplementation(libs.opentest4j)
-    implementation("org.jsoup:jsoup:1.17.2")
-    implementation("com.squareup.okhttp3:okhttp:4.11.0")
     // IntelliJ Platform Gradle Plugin Dependencies Extension - read more: https://plugins.jetbrains.com/docs/intellij/tools-intellij-platform-gradle-plugin-dependencies-extension.html
     intellijPlatform {
-        intellijIdea(providers.gradleProperty("platformVersion"))
+        // 优先使用本机已安装的 IDE 作为编译平台，免去下载 SDK；未配置时回退到 platformVersion
+        val localPath = providers.gradleProperty("platformLocalPath").getOrElse("")
+        if (localPath.isNotEmpty() && File(localPath).isDirectory) {
+            local(localPath)
+        } else {
+            intellijIdea(providers.gradleProperty("platformVersion"))
+        }
 
         // Plugin Dependencies. Uses `platformBundledPlugins` property from the gradle.properties file for bundled IntelliJ Platform plugins.
         bundledPlugins(providers.gradleProperty("platformBundledPlugins").map { it.split(',') })
