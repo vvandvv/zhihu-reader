@@ -1,6 +1,7 @@
 package com.github.newnovicechen.zhihureader.toolWindow;
 
 import com.intellij.ide.BrowserUtil;
+import com.intellij.ide.util.PropertiesComponent;
 import com.intellij.openapi.Disposable;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.wm.ToolWindow;
@@ -20,6 +21,8 @@ import org.jetbrains.annotations.NotNull;
 
 import javax.swing.*;
 import java.awt.*;
+import java.awt.event.MouseAdapter;
+import java.awt.event.MouseEvent;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -57,6 +60,9 @@ public final class ZhihuToolWindowFactory implements ToolWindowFactory {
     static final class ZhihuPanel implements Disposable {
 
         private static final int MAX_TABS = 6;
+        private static final String ZOOM_KEY = "zhihu.reader.zoom";
+        private static final double MIN_ZOOM = -3.0;
+        private static final double MAX_ZOOM = 0.0;
 
         private final JBCefBrowser list = new JBCefBrowser(BASE + "/follow");
         private final JTabbedPane tabs = new JTabbedPane(JTabbedPane.TOP);
@@ -64,6 +70,7 @@ public final class ZhihuToolWindowFactory implements ToolWindowFactory {
         private final JPanel root = new JPanel(new BorderLayout());
         private final List<JBCefBrowser> browsers = new ArrayList<>();
         private final List<JBCefJSQuery> queries = new ArrayList<>();
+        private double zoom = loadZoom();
 
         ZhihuPanel() {
             browsers.add(list);
@@ -75,9 +82,15 @@ public final class ZhihuToolWindowFactory implements ToolWindowFactory {
             split.setBorder(null);
             split.setDividerSize(0);
             tabs.setVisible(false);
+            tabs.setTabLayoutPolicy(JTabbedPane.SCROLL_TAB_LAYOUT);
 
             root.add(buildBar(), BorderLayout.NORTH);
             root.add(split, BorderLayout.CENTER);
+            // 面板再窄就会把网页内容挤掉，给一个下限
+            Dimension min = new Dimension(340, 0);
+            root.setMinimumSize(min);
+            split.setMinimumSize(min);
+            list.getComponent().setMinimumSize(min);
 
             hook(list);
         }
@@ -86,8 +99,39 @@ public final class ZhihuToolWindowFactory implements ToolWindowFactory {
             return root;
         }
 
+        private static double loadZoom() {
+            String v = PropertiesComponent.getInstance().getValue(ZOOM_KEY);
+            if (v != null) {
+                try {
+                    return Double.parseDouble(v);
+                } catch (NumberFormatException ignored) {
+                    // 落回默认值
+                }
+            }
+            return -1.2;
+        }
+
+        private void saveZoom() {
+            PropertiesComponent.getInstance().setValue(ZOOM_KEY, Double.toString(zoom));
+        }
+
+        private void zoomBy(double delta) {
+            zoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, zoom + delta));
+            saveZoom();
+            for (JBCefBrowser b : browsers) {
+                applyZoom(b);
+            }
+        }
+
+        private void applyZoom(JBCefBrowser b) {
+            CefBrowser c = b.getCefBrowser();
+            if (c != null) {
+                c.setZoomLevel(zoom);
+            }
+        }
+
         private JComponent buildBar() {
-            JPanel bar = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 3));
+            JPanel bar = new JPanel(new FlowLayout(FlowLayout.LEFT, 3, 3));
             bar.setBorder(BorderFactory.createMatteBorder(0, 0, 1, 0, JBColor.border()));
 
             bar.add(button("←", () -> {
@@ -113,6 +157,8 @@ public final class ZhihuToolWindowFactory implements ToolWindowFactory {
                     c.reload();
                 }
             }));
+            bar.add(button("A-", () -> zoomBy(-0.5)));
+            bar.add(button("A+", () -> zoomBy(0.5)));
             bar.add(button("浏览器", () -> {
                 CefBrowser c = list.getCefBrowser();
                 if (c != null) {
@@ -125,13 +171,13 @@ public final class ZhihuToolWindowFactory implements ToolWindowFactory {
         private static JButton button(String text, Runnable action) {
             JButton b = new JButton(text);
             b.setFocusable(false);
-            b.setMargin(new Insets(2, 8, 2, 8));
+            b.setMargin(new Insets(2, 7, 2, 7));
             b.setFont(b.getFont().deriveFont(Font.PLAIN, 12f));
             b.addActionListener(e -> action.run());
             return b;
         }
 
-        /** 拦截站内内容链接，转到下方分屏；页面每次加载完都重新注入 */
+        /** 拦截站内内容链接，转到下方分屏；页面每次加载完都重新注入并校准缩放 */
         private void hook(JBCefBrowser browser) {
             JBCefJSQuery query = JBCefJSQuery.create((JBCefBrowserBase) browser);
             query.addHandler(url -> {
@@ -150,6 +196,7 @@ public final class ZhihuToolWindowFactory implements ToolWindowFactory {
             browser.getJBCefClient().addLoadHandler(new CefLoadHandlerAdapter() {
                 @Override
                 public void onLoadEnd(CefBrowser cb, CefFrame frame, int httpStatusCode) {
+                    applyZoom(browser);
                     cb.executeJavaScript(js, cb.getURL(), 0);
                 }
             }, cef);
@@ -160,6 +207,8 @@ public final class ZhihuToolWindowFactory implements ToolWindowFactory {
                     SwingUtilities.invokeLater(() -> updateTitle(cb, title));
                 }
             }, cef);
+
+            applyZoom(browser);
         }
 
         private static String hookScript(String openExpr) {
@@ -189,7 +238,7 @@ public final class ZhihuToolWindowFactory implements ToolWindowFactory {
                     closeTab(tabs.getComponentAt(0));
                 }
                 DetailPane dp = new DetailPane(this, url);
-                tabs.addTab(dp.shortTitle(), dp);
+                tabs.addTab("", dp);
                 tabs.setTabComponentAt(tabs.getTabCount() - 1, dp.getHeader());
                 tabs.setSelectedComponent(dp);
                 hook(dp.browser);
@@ -256,30 +305,34 @@ public final class ZhihuToolWindowFactory implements ToolWindowFactory {
         }
     }
 
-    /** 下方分屏里的一个详情 tab */
+    /** 下方分屏里的一个详情 tab：只有一个圆点（页面标题首字）和关闭叉 */
     static final class DetailPane extends JPanel {
 
         final String url;
         final JBCefBrowser browser;
-        private final JLabel label = new JLabel();
-        private final JPanel header = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 0));
+        private final JPanel header = new JPanel(new FlowLayout(FlowLayout.LEFT, 1, 0));
+        private final DotLabel dot;
 
         DetailPane(ZhihuPanel owner, String url) {
             super(new BorderLayout());
             this.url = url;
             this.browser = new JBCefBrowser(url);
 
-            label.setText(shortTitle());
+            dot = new DotLabel(firstChar(url));
             header.setOpaque(false);
-            header.add(label);
+            header.setToolTipText(url);
+            header.add(dot);
 
-            JButton close = new JButton("×");
-            close.setFocusable(false);
-            close.setBorderPainted(false);
-            close.setContentAreaFilled(false);
-            close.setMargin(new Insets(0, 2, 0, 0));
+            JLabel close = new JLabel("×");
+            close.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+            close.setBorder(BorderFactory.createEmptyBorder(0, 1, 1, 1));
             close.setToolTipText("关闭");
-            close.addActionListener(e -> owner.closeTab(this));
+            close.addMouseListener(new MouseAdapter() {
+                @Override
+                public void mouseClicked(MouseEvent e) {
+                    owner.closeTab(DetailPane.this);
+                }
+            });
             header.add(close);
 
             add(browser.getComponent(), BorderLayout.CENTER);
@@ -289,20 +342,58 @@ public final class ZhihuToolWindowFactory implements ToolWindowFactory {
             return header;
         }
 
-        String shortTitle() {
-            String s = url.replaceFirst("^https?://", "");
-            return s.length() > 30 ? s.substring(0, 30) + "…" : s;
-        }
-
         void setTitle(String title) {
             String t = title == null ? "" : title.trim();
-            if (t.isEmpty()) {
-                t = shortTitle();
-            } else if (t.length() > 24) {
-                t = t.substring(0, 24) + "…";
+            header.setToolTipText(t.isEmpty() ? url : t);
+            dot.setChar(t.isEmpty() ? firstChar(url) : t.substring(0, 1));
+        }
+
+        private static String firstChar(String url) {
+            String s = url.replaceFirst("^https?://(www\\.)?zhihu\\.com/", "");
+            if (s.isEmpty()) {
+                return "知";
             }
-            label.setText(t);
-            label.setToolTipText(url);
+            char c = s.charAt(0);
+            if (c >= 0x4E00 && c <= 0x9FFF) {
+                return String.valueOf(c);
+            }
+            int q = s.indexOf("question/");
+            if (q >= 0 && q + 9 < s.length()) {
+                return String.valueOf(s.charAt(q + 9));
+            }
+            return String.valueOf(Character.toUpperCase(c));
+        }
+    }
+
+    /** 圆形标记：显示标题首字 */
+    static final class DotLabel extends JLabel {
+
+        private String ch;
+
+        DotLabel(String ch) {
+            this.ch = ch;
+            setOpaque(false);
+            setPreferredSize(new Dimension(17, 17));
+        }
+
+        void setChar(String c) {
+            ch = c;
+            repaint();
+        }
+
+        @Override
+        protected void paintComponent(Graphics g) {
+            Graphics2D g2 = (Graphics2D) g.create();
+            g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+            g2.setColor(new Color(0x0B6BCB));
+            g2.fillOval(1, 1, 15, 15);
+            g2.setColor(Color.WHITE);
+            g2.setFont(getFont().deriveFont(Font.BOLD, 9.5f));
+            FontMetrics fm = g2.getFontMetrics();
+            String s = ch == null || ch.isEmpty() ? "知" : ch;
+            int w = fm.stringWidth(s);
+            g2.drawString(s, (getWidth() - w) / 2, (getHeight() + fm.getAscent() - fm.getDescent()) / 2);
+            g2.dispose();
         }
     }
 }
