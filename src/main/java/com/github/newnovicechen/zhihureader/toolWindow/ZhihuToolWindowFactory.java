@@ -17,11 +17,13 @@ import com.intellij.ui.jcef.JBCefJSQuery;
 import org.cef.browser.CefBrowser;
 import org.cef.browser.CefFrame;
 import org.cef.handler.CefDisplayHandlerAdapter;
+import org.cef.handler.CefLifeSpanHandlerAdapter;
 import org.cef.handler.CefLoadHandlerAdapter;
 import org.jetbrains.annotations.NotNull;
 
 import javax.swing.*;
 import java.awt.*;
+import java.awt.geom.Line2D;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.util.ArrayList;
@@ -108,13 +110,17 @@ public final class ZhihuToolWindowFactory implements ToolWindowFactory {
     /** 列表 + 下方详情分屏 */
     static final class ZhihuPanel implements Disposable {
 
-        private static final int MAX_TABS = 6;
+        private static final int MAX_TABS = 20;
         private static final String ZOOM_KEY = "zhihu.reader.zoom";
         private static final double MIN_ZOOM = -3.0;
         private static final double MAX_ZOOM = 0.0;
 
         private final JBCefBrowser list = new JBCefBrowser(BASE + "/follow");
-        private final JTabbedPane tabs = new JTabbedPane(JTabbedPane.TOP);
+        private final JPanel tabRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 3, 2));
+        private final JPanel cardHost = new JPanel(new CardLayout());
+        private final JPanel tabHost = new JPanel(new BorderLayout());
+        private DetailPane selected;
+        private int tabSeq;
         private final JSplitPane split = new JSplitPane(JSplitPane.VERTICAL_SPLIT);
         private final JPanel root = new JPanel(new BorderLayout());
         private final List<JBCefBrowser> browsers = new ArrayList<>();
@@ -125,15 +131,22 @@ public final class ZhihuToolWindowFactory implements ToolWindowFactory {
             browsers.add(list);
 
             split.setTopComponent(list.getComponent());
-            split.setBottomComponent(tabs);
+            tabRow.setBorder(BorderFactory.createEmptyBorder(4, 4, 3, 4));
+            tabHost.setBorder(BorderFactory.createMatteBorder(1, 0, 0, 0, JBColor.border()));
+            JBScrollPane tabScroll = new JBScrollPane(tabRow,
+                    ScrollPaneConstants.VERTICAL_SCROLLBAR_NEVER,
+                    ScrollPaneConstants.HORIZONTAL_SCROLLBAR_AS_NEEDED);
+            tabScroll.setBorder(BorderFactory.createEmptyBorder());
+            tabScroll.getHorizontalScrollBar().setPreferredSize(new Dimension(0, 7));
+            tabScroll.getHorizontalScrollBar().setUnitIncrement(20);
+            tabHost.add(tabScroll, BorderLayout.NORTH);
+            tabHost.add(cardHost, BorderLayout.CENTER);
+            tabHost.setVisible(false);
+            split.setBottomComponent(tabHost);
             split.setResizeWeight(1.0);
             split.setContinuousLayout(false);
             split.setBorder(null);
             split.setDividerSize(0);
-            tabs.setVisible(false);
-            tabs.setTabLayoutPolicy(JTabbedPane.SCROLL_TAB_LAYOUT);
-            // 让 tab 条和下方网页内容有明显分界
-            tabs.setBorder(BorderFactory.createMatteBorder(1, 0, 0, 0, JBColor.border()));
 
             root.add(buildBar(), BorderLayout.NORTH);
             root.add(split, BorderLayout.CENTER);
@@ -276,6 +289,18 @@ public final class ZhihuToolWindowFactory implements ToolWindowFactory {
                 }
             }, cef);
 
+            // 页面里 target=_blank / window.open 的链接一律不弹独立窗口：
+            // 能识别成知乎内容就按 tab 打开，否则直接丢弃
+            browser.getJBCefClient().addLifeSpanHandler(new CefLifeSpanHandlerAdapter() {
+                @Override
+                public boolean onBeforePopup(CefBrowser cb, CefFrame frame, String targetUrl, String targetFrameName) {
+                    if (targetUrl != null && targetUrl.contains("zhihu.com/")) {
+                        openDetail(targetUrl);
+                    }
+                    return true;
+                }
+            }, cef);
+
             applyZoom(browser);
 
             // 详情 tab 是「先 new JBCefBrowser(url) 再挂 hook」，可能挂载时页面已经加载完，
@@ -302,45 +327,90 @@ public final class ZhihuToolWindowFactory implements ToolWindowFactory {
 
         private void openDetail(String url) {
             SwingUtilities.invokeLater(() -> {
-                for (int i = 0; i < tabs.getTabCount(); i++) {
-                    Component c = tabs.getComponentAt(i);
-                    if (c instanceof DetailPane && ((DetailPane) c).url.equals(url)) {
-                        tabs.setSelectedIndex(i);
+                for (DetailPane p : panes()) {
+                    if (p.url.equals(url)) {
+                        select(p);
                         expand();
                         return;
                     }
                 }
-                while (tabs.getTabCount() >= MAX_TABS) {
-                    closeTab(tabs.getComponentAt(0));
+                while (panes().size() >= capacity()) {
+                    List<DetailPane> all = panes();
+                    closeTab(all.get(all.size() - 1));
                 }
                 DetailPane dp = new DetailPane(this, url);
-                tabs.addTab("", dp);
-                tabs.setTabComponentAt(tabs.getTabCount() - 1, dp.getHeader());
-                tabs.setSelectedComponent(dp);
+                dp.cardKey = "tab" + (++tabSeq);
+                dp.pill = new TabPill(this, dp);
+                tabRow.add(dp.pill, 0);
+                cardHost.add(dp, dp.cardKey);
                 browsers.add(dp.browser);
+                tabRow.revalidate();
+                tabRow.repaint();
+                select(dp);
                 expand();
             });
         }
 
-        private void closeTab(Component c) {
-            int i = tabs.indexOfComponent(c);
+        /** 一排能放下的 tab 个数：按当前面板宽度估算，最少 4 个，最多 MAX_TABS */
+        private int capacity() {
+            int avail = tabHost.getWidth() - 16;
+            if (avail <= 0) {
+                avail = root.getWidth() - 16;
+            }
+            if (avail <= 0) {
+                return 6;
+            }
+            return Math.max(4, Math.min(MAX_TABS, avail / 36));
+        }
+
+        List<DetailPane> panes() {
+            List<DetailPane> out = new ArrayList<>();
+            for (Component c : tabRow.getComponents()) {
+                if (c instanceof TabPill) {
+                    out.add(((TabPill) c).pane);
+                }
+            }
+            return out;
+        }
+
+        DetailPane selectedPane() {
+            return selected;
+        }
+
+        void select(DetailPane dp) {
+            ((CardLayout) cardHost.getLayout()).show(cardHost, dp.cardKey);
+            selected = dp;
+            Component page = dp.browser.getComponent();
+            page.invalidate();
+            cardHost.validate();
+            page.repaint();
+            SwingUtilities.invokeLater(page::repaint);
+            tabRow.repaint();
+        }
+
+        void closeTab(DetailPane dp) {
+            int i = panes().indexOf(dp);
             if (i < 0) {
                 return;
             }
-            if (c instanceof DetailPane) {
-                DetailPane dp = (DetailPane) c;
-                browsers.remove(dp.browser);
-                dp.browser.dispose();
-            }
-            tabs.remove(i);
-            if (tabs.getTabCount() == 0) {
+            tabRow.remove(dp.pill);
+            cardHost.remove(dp);
+            browsers.remove(dp.browser);
+            dp.browser.dispose();
+            List<DetailPane> left = panes();
+            tabRow.revalidate();
+            tabRow.repaint();
+            if (left.isEmpty()) {
+                selected = null;
                 collapse();
+            } else {
+                select(left.get(Math.min(i, left.size() - 1)));
             }
         }
 
         private void expand() {
-            if (!tabs.isVisible()) {
-                tabs.setVisible(true);
+            if (!tabHost.isVisible()) {
+                tabHost.setVisible(true);
                 split.setDividerSize(5);
             }
             SwingUtilities.invokeLater(() -> {
@@ -352,16 +422,18 @@ public final class ZhihuToolWindowFactory implements ToolWindowFactory {
         }
 
         private void collapse() {
-            tabs.setVisible(false);
+            tabHost.setVisible(false);
             split.setDividerSize(0);
             SwingUtilities.invokeLater(() -> split.setDividerLocation(1.0));
         }
 
         private void updateTitle(CefBrowser cb, String title) {
-            for (int i = 0; i < tabs.getTabCount(); i++) {
-                Component c = tabs.getComponentAt(i);
-                if (c instanceof DetailPane && ((DetailPane) c).browser.getCefBrowser() == cb) {
-                    ((DetailPane) c).setTitle(title);
+            for (DetailPane dp : panes()) {
+                if (dp.browser.getCefBrowser() == cb) {
+                    dp.setTitle(title);
+                    String t = DetailPane.stripPrefix(title);
+                    dp.pill.setToolTipText(t.isEmpty() ? dp.url : t);
+                    dp.pill.refresh();
                     return;
                 }
             }
@@ -380,47 +452,155 @@ public final class ZhihuToolWindowFactory implements ToolWindowFactory {
         }
     }
 
-    /** 下方分屏里的一个详情 tab：一个「首字胶囊 + ×」的 tab 头 */
+    /** 下方分屏里的一个详情 tab：tab 标题就是「首字 ×」 */
     static final class DetailPane extends JPanel {
 
         final String url;
         final JBCefBrowser browser;
-        private final TabHeader header;
+        TabPill pill;
+        String cardKey;
+        String head;
 
         DetailPane(ZhihuPanel owner, String url) {
             super(new BorderLayout());
             this.url = url;
             this.browser = new JBCefBrowser(url);
-
-            header = new TabHeader(firstChar(url), url, () -> owner.closeTab(DetailPane.this));
+            this.head = "…";
 
             add(browser.getComponent(), BorderLayout.CENTER);
             owner.hook(browser);
         }
 
-        JComponent getHeader() {
-            return header;
-        }
-
         void setTitle(String title) {
-            String t = title == null ? "" : title.trim();
-            header.setTitle(t.isEmpty() ? url : t);
+            head = pickChar(title, head);
         }
 
-        private static String firstChar(String url) {
-            String s = url.replaceFirst("^https?://(www\\.)?zhihu\\.com/", "");
-            if (s.isEmpty()) {
-                return "知";
+        /** 去掉标题前面的「(1 封私信 / 80 条消息)」这类括号前缀，只留正文标题 */
+        static String stripPrefix(String title) {
+            String s = title == null ? "" : title.trim();
+            String prev;
+            do {
+                prev = s;
+                s = s.replaceFirst("^[（(\\[【][^）)\\]】]*[）)\\]】]\\s*", "");
+            } while (!s.equals(prev));
+            return s;
+        }
+
+        /** 从页面标题里取一个可读的字：去掉前缀后取第一个汉字，退而取字母数字 */
+        private static String pickChar(String title, String fallback) {
+            String t = stripPrefix(title);
+            for (int i = 0; i < t.length(); i++) {
+                char c = t.charAt(i);
+                if (c >= 0x4E00 && c <= 0x9FFF) {
+                    return String.valueOf(c);
+                }
             }
-            char c = s.charAt(0);
-            if (c >= 0x4E00 && c <= 0x9FFF) {
-                return String.valueOf(c);
+            for (int i = 0; i < t.length(); i++) {
+                char c = t.charAt(i);
+                if (Character.isLetterOrDigit(c)) {
+                    return String.valueOf(Character.toUpperCase(c));
+                }
             }
-            int q = s.indexOf("question/");
-            if (q >= 0 && q + 9 < s.length()) {
-                return String.valueOf(s.charAt(q + 9));
-            }
-            return String.valueOf(Character.toUpperCase(c));
+            return fallback;
+        }
+
+    }
+
+    /** 详情 tab 的标签：带边框的小胶囊，左边首字，右边红色圆形 × */
+    static final class TabPill extends JComponent {
+
+        private static final int H = 18;
+        private static final int DOT = 11;
+        private static final JBColor BG = new JBColor(new Color(0xF5F7F9), new Color(0x33363A));
+        private static final JBColor BG_HOVER = new JBColor(new Color(0xE9EDF1), new Color(0x3D4145));
+        private static final JBColor BG_ON = new JBColor(new Color(0xE2EEFB), new Color(0x2C4562));
+        private static final JBColor BORDER_ON = new JBColor(new Color(0x7FB2E5), new Color(0x5A8FC7));
+        private static final Color RED = new Color(0xFF5F57);
+        private static final Color RED_X = new Color(0x4D0F0B);
+
+        private final ZhihuPanel owner;
+        final DetailPane pane;
+        private boolean hover;
+
+        TabPill(ZhihuPanel owner, DetailPane pane) {
+            this.owner = owner;
+            this.pane = pane;
+            setFont(new JLabel().getFont().deriveFont(Font.PLAIN, 11f));
+            setToolTipText(pane.url);
+            setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+            setPreferredSize(new Dimension(width(), H));
+            addMouseListener(new MouseAdapter() {
+                @Override
+                public void mousePressed(MouseEvent e) {
+                    if (e.getX() >= getWidth() - DOT - 6) {
+                        owner.closeTab(pane);
+                    } else {
+                        owner.select(pane);
+                    }
+                }
+
+                @Override
+                public void mouseEntered(MouseEvent e) {
+                    hover = true;
+                    repaint();
+                }
+
+                @Override
+                public void mouseExited(MouseEvent e) {
+                    hover = false;
+                    repaint();
+                }
+            });
+        }
+
+        private int width() {
+            FontMetrics fm = getFontMetrics(getFont());
+            String t = pane.head == null || pane.head.isEmpty() ? "知" : pane.head;
+            return 6 + fm.stringWidth(t) + 5 + DOT + 5;
+        }
+
+        /** 标题变化后重算宽度 */
+        void refresh() {
+            Dimension d = new Dimension(width(), H);
+            setPreferredSize(d);
+            setMinimumSize(d);
+            revalidate();
+            repaint();
+        }
+
+        @Override
+        protected void paintComponent(Graphics g) {
+            Graphics2D g2 = (Graphics2D) g.create();
+            g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+            g2.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+            int w = getWidth();
+            int h = getHeight();
+            int arc = h;
+            boolean on = owner.selectedPane() == pane;
+
+            g2.setColor(on ? BG_ON : hover ? BG_HOVER : BG);
+            g2.fillRoundRect(0, 0, w - 1, h - 1, arc, arc);
+            g2.setColor(on ? BORDER_ON : JBColor.border());
+            g2.drawRoundRect(0, 0, w - 1, h - 1, arc, arc);
+
+            FontMetrics fm = g2.getFontMetrics(getFont());
+            String t = pane.head == null || pane.head.isEmpty() ? "知" : pane.head;
+            g2.setColor(JBColor.foreground());
+            g2.drawString(t, 6, (h + fm.getAscent() - fm.getDescent()) / 2);
+
+            int dx = w - DOT - 5;
+            int dy = (h - DOT) / 2;
+            g2.setColor(RED);
+            g2.fillOval(dx, dy, DOT, DOT);
+            // 苹果风格：圆内用两条斜线画 ×，几何居中，不受字体基线影响
+            double cx = dx + DOT / 2.0;
+            double cy = dy + DOT / 2.0;
+            double r = DOT * 0.26;
+            g2.setColor(RED_X);
+            g2.setStroke(new BasicStroke(1.4f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+            g2.draw(new Line2D.Double(cx - r, cy - r, cx + r, cy + r));
+            g2.draw(new Line2D.Double(cx - r, cy + r, cx + r, cy - r));
+            g2.dispose();
         }
     }
 
@@ -473,69 +653,4 @@ public final class ZhihuToolWindowFactory implements ToolWindowFactory {
         }
     }
 
-    /**
-     * tab 头：左侧蓝色胶囊里放页面标题首字，右侧画 ×，整体一个组件自绘，
-     * 避免子组件在 tab 里被压成 0 尺寸而看不到任何东西。
-     */
-    static final class TabHeader extends JComponent {
-
-        private static final int CHIP = 13;
-        private static final int W = 30;
-        private static final int H = 16;
-        private static final Color ACCENT = new Color(0x0B6BCB);
-
-        private String ch;
-        private final Runnable onClose;
-
-        TabHeader(String ch, String tooltip, Runnable onClose) {
-            this.ch = ch;
-            this.onClose = onClose;
-            setToolTipText(tooltip);
-            setPreferredSize(new Dimension(W, H));
-            setMinimumSize(new Dimension(W, H));
-            setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
-            addMouseListener(new MouseAdapter() {
-                @Override
-                public void mousePressed(MouseEvent e) {
-                    if (e.getX() >= CHIP + 2) {
-                        onClose.run();
-                    }
-                }
-            });
-        }
-
-        void setTitle(String title) {
-            String t = title == null ? "" : title.trim();
-            setToolTipText(t);
-            ch = t.isEmpty() ? ch : t.substring(0, 1);
-            repaint();
-        }
-
-        @Override
-        protected void paintComponent(Graphics g) {
-            Graphics2D g2 = (Graphics2D) g.create();
-            g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-            g2.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
-
-            int h = getHeight();
-            int chipY = Math.max(0, (h - CHIP) / 2);
-            g2.setColor(ACCENT);
-            g2.fillRoundRect(1, chipY, CHIP, CHIP, CHIP, CHIP);
-
-            String s = ch == null || ch.isEmpty() ? "知" : ch;
-            g2.setColor(Color.WHITE);
-            g2.setFont(getFont().deriveFont(Font.BOLD, 9f));
-            FontMetrics fm = g2.getFontMetrics();
-            g2.drawString(s, 1 + (CHIP - fm.stringWidth(s)) / 2,
-                    chipY + (CHIP + fm.getAscent() - fm.getDescent()) / 2);
-
-            g2.setColor(JBColor.GRAY);
-            g2.setFont(getFont().deriveFont(Font.PLAIN, 11f));
-            FontMetrics fm2 = g2.getFontMetrics();
-            String x = "×";
-            int xx = CHIP + 2 + (getWidth() - CHIP - 2 - fm2.stringWidth(x)) / 2;
-            g2.drawString(x, xx, (h + fm2.getAscent() - fm2.getDescent()) / 2);
-            g2.dispose();
-        }
-    }
 }
